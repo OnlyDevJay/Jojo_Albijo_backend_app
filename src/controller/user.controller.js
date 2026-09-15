@@ -308,6 +308,12 @@ export const verifyDeviceOtp = async (req, res) => {
       user.devices.push(user.pendingDevice);
     }
 
+    const token = jwt.sign(
+      { id: user._id, companyId: user.company },
+      process.env.JWT_SECRET,
+      { expiresIn: "30d" },
+    );
+
     // Clear OTP fields
     user.deviceOtp = undefined;
     user.deviceOtpExpires = undefined;
@@ -315,9 +321,10 @@ export const verifyDeviceOtp = async (req, res) => {
 
     await user.save();
 
-    return res
-      .status(200)
-      .json({ message: "Device successfully authorized. You can now log in." });
+    return res.status(200).json({
+      message: "Device successfully authorized. You can now log in.",
+      token,
+    });
   } catch (error) {
     return res
       .status(500)
