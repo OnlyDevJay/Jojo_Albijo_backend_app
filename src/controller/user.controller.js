@@ -1,5 +1,6 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import User from "../models/user.js";
 import Company from "../models/company.js";
 import { sendUniversalMail } from "../utils/mailServices.js";
