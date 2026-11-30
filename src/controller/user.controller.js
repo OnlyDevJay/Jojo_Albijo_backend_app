@@ -293,6 +293,8 @@ export const verifyDeviceOtp = async (req, res) => {
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
+    const companyId = new mongoose.Types.ObjectId(user.company);
+    const company = await Company.findById(companyId);
 
     // Check if OTP matches and hasn't expired
     if (
@@ -324,6 +326,17 @@ export const verifyDeviceOtp = async (req, res) => {
     return res.status(200).json({
       message: "Device successfully authorized. You can now log in.",
       token,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+      company: {
+        id: company._id,
+        name: company.name,
+        reference: company.reference,
+      },
     });
   } catch (error) {
     return res
