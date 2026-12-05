@@ -18,7 +18,6 @@ connectDB();
 // Middleware
 const allowedOrigins = [
     "http://localhost:5173", // Standard Vite frontend port
-  "https://finconmanager.netlify.app",
   "https://albijo.netlify.app"
 ];
 
