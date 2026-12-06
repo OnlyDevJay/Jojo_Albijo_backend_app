@@ -8,6 +8,7 @@ import {
 } from "../validations/managerval.js";
 import CompanyConfig from "../models/companyConfig.js";
 import Company from "../models/company.js"; // Make sure this path matches your file structure
+import { Product } from "../models/product.js";
 
 export const registerNewEmplyee = async (req, res) => {
   try {
@@ -96,9 +97,10 @@ export const getAllCompanyEmployees = async (req, res) => {
 
 export const getBusinessConfig = async (req, res) => {
   try {
-    const companyId = req.user.company;
+    const companyId = req.user.company || req.user.companyId;
+
     // 1. Fetch from the Company collection
-    let actuals = await Company.findById(companyId);
+    const actuals = await Company.findById(companyId);
     if (!actuals) {
       return res.status(404).json({ message: "Company profile not found." });
     }
@@ -114,17 +116,39 @@ export const getBusinessConfig = async (req, res) => {
       });
     }
 
-    // 3. Construct a unified responsive object with no schema redundancy
+    // 3. Fetch all products belonging to this company
+    // Note: Check whether your Product schema uses `company` or `companyId`
+    const relatedProducts = await Product.find({
+      $or: [{ company: companyId }, { companyId: companyId }],
+    }).select(
+      "_id name sku discountCount packSellingPrice discountPackSellingPrice",
+    );
+
+    // Format products cleanly so each one has its own discountCount in Settings
+    const companyProducts = relatedProducts.map((product) => ({
+      productId: product._id,
+      name: product.name,
+      sku: product.sku || "",
+      packSellingPrice: product.packSellingPrice || 0,
+      discountPackSellingPrice: product.discountPackSellingPrice || 0,
+      discountCount: product.discountCount ?? 0, // Minimum packs needed to trigger bulk discount
+    }));
+
+    // 4. Construct the unified response object
     const companyData = {
       storeName: actuals.name,
-      companyRef: actuals.reference, // Maps database 'reference' to your layout name
+      companyRef: actuals.reference,
       address: actuals.address || "",
       currency: config.currency,
       taxRate: config.taxRate,
       receiptMessage: config.receiptMessage,
     };
 
-    return res.status(200).json({ success: true, business: companyData });
+    return res.status(200).json({
+      success: true,
+      business: companyData,
+      products: companyProducts,
+    });
   } catch (error) {
     console.error("Fetch Config Error:", error);
     return res
@@ -149,12 +173,19 @@ export const updateBusinessConfig = async (req, res) => {
       return res.status(400).json({ message: error.details[0].message });
     }
 
-    const { name, companyRef, address, currency, taxRate, receiptMessage } =
-      value;
+    const {
+      name,
+      companyRef,
+      address,
+      currency,
+      taxRate,
+      receiptMessage,
+      products,
+    } = value;
 
     // 2. Global check on the Company collection to verify unique codes
     const refExists = await Company.findOne({
-      reference: companyRef, // Your schema uses 'reference'
+      reference: companyRef,
       _id: { $ne: companyId },
     });
 
@@ -187,11 +218,45 @@ export const updateBusinessConfig = async (req, res) => {
           receiptMessage: receiptMessage,
         },
       },
-      { returnDocument: "after" },
+      { returnDocument: "after", upsert: true },
     );
 
-    // 5. Send back a unified success response
+    // 5. Update individual product discount thresholds & bulk pack prices
+    if (Array.isArray(products) && products.length > 0) {
+      const bulkOps = products.map((item) => {
+        const updateFields = {};
+
+        if (item.discountCount !== undefined) {
+          updateFields.discountCount =
+            item.discountCount === null || item.discountCount === ""
+              ? null
+              : Number(item.discountCount);
+        }
+
+        if (item.discountPackSellingPrice !== undefined) {
+          updateFields.discountPackSellingPrice =
+            Number(item.discountPackSellingPrice) || 0;
+        }
+
+        return {
+          updateOne: {
+            filter: {
+              _id: item.productId,
+              $or: [{ company: companyId }, { companyId: companyId }],
+            },
+            update: {
+              $set: updateFields,
+            },
+          },
+        };
+      });
+
+      await Product.bulkWrite(bulkOps);
+    }
+
+    // 6. Send back a unified success response
     return res.status(200).json({
+      success: true,
       message: "Business configuration saved successfully.",
       business: {
         storeName: updatedCompany.name,

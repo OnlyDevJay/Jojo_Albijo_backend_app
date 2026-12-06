@@ -47,9 +47,6 @@ export const updatePasswordSchema = Joi.object({
 
 // Schema for validating store settings changes
 
-
-
-
 export const updateBusinessSchema = Joi.object({
   name: Joi.string().trim().min(2).required().messages({
     "string.empty": "Store/Business name is required.",
@@ -61,11 +58,20 @@ export const updateBusinessSchema = Joi.object({
     .required()
     .messages({
       "string.empty": "Store/Business reference is required.",
-      "string.pattern.base": "Reference code must be in the format: 2 letters followed by a hyphen and 4 numbers (e.g., AB-1234).",
+      "string.pattern.base":
+        "Reference code must be in the format: 2 letters followed by a hyphen and 4 numbers (e.g., AB-1234).",
     }),
   currency: Joi.string().required(),
   address: Joi.string().trim().allow(""),
   taxRate: Joi.number().min(0).max(100).required(),
   receiptMessage: Joi.string().trim().allow(""),
-});
-
+  products: Joi.array()
+    .items(
+      Joi.object({
+        productId: Joi.string().required(),
+        discountCount: Joi.number().min(0).allow(null, "").default(null),
+        discountPackSellingPrice: Joi.number().min(0).default(0),
+      }),
+    )
+    .optional(),
+}).options({ stripUnknown: true });

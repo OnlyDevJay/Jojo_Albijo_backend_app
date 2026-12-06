@@ -49,8 +49,16 @@ export const customerReceiptTemplate = (
           <!-- Financial Calculator Summary Box -->
           <div style="border-top: 2px solid #e2e8f0; padding-top: 12px; margin-top: 20px; font-size: 0.95rem;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: #475569;">
-              <span>Total Bill:</span>
-              <span style="font-weight: 600; color: #0f172a;">${details.totalAmount}</span>
+              <span>Subtotal:</span>
+              <span style="font-weight: 500; color: #0f172a;">${details.subtotal || details.totalAmount}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: #475569;">
+              <span>Tax (${details.taxRate ?? 0}%):</span>
+              <span style="font-weight: 500; color: #0f172a;">${details.taxAmount || "GH₵0.00"}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: #0f172a; border-top: 1px solid #e2e8f0; padding-top: 6px;">
+              <span style="font-weight: 600;">Total Bill:</span>
+              <span style="font-weight: 700; color: #0f172a;">${details.totalAmount}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: #16a34a;">
               <span>Amount Paid:</span>
@@ -65,8 +73,8 @@ export const customerReceiptTemplate = (
 
         <!-- Footer Callout -->
         <div style="background-color: #f8fafc; padding: 16px; text-align: center; font-size: 0.8rem; color: #64748b; border-top: 1px solid #e2e8f0;">
-          <p style="margin: 0;">If you have any issues concerning this statement layout transaction, please reach out to customer care support.</p>
-          <p style="margin: 4px 0 0 0;">&copy; ${currentYear} ${details.companyName}. All rights reserved.</p>
+          <p style="margin: 0; font-weight: 500; color: #334155;">${details.receiptMessage || "If you have any issues concerning this statement layout transaction, please reach out to customer care support."}</p>
+          <p style="margin: 6px 0 0 0;">&copy; ${currentYear} ${details.companyName}. All rights reserved.</p>
         </div>
       </div>
     </body>

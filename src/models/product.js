@@ -40,6 +40,12 @@ const productSchema = new mongoose.Schema(
       min: [1, "Units per pack must be at least 1"],
       default: 1,
     },
+    discountPackSellingPrice: {
+      type: Number,
+      default: 0.0,
+      min: [0, "Pack selling price cannot be negative"],
+    },
+    discountCount: { type: Number, default: null },
     packSellingPrice: {
       type: Number,
       min: [0, "Pack selling price cannot be negative"],

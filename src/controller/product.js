@@ -212,7 +212,7 @@ export const createProduct = async (req, res) => {
 
         // ✨ NEW: Extracts the wholesale pack rate from your frontend payload mapping
         packSellingPrice: parseFloat(item.packSellingPrice) || 0.0,
-
+        discountPackSellingPrice: parseFloat(item.discountPackSellingPrice),
         expectedProfit: parseFloat(item.expectedProfit) || 0.0,
         lowStockThreshold: parseInt(item.lowStockThreshold, 10) || 4,
       };

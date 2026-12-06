@@ -8,6 +8,7 @@ import { Expense } from "../models/Expense.js";
 import { logAudit } from "../utils/audit.js";
 import { sendUniversalMail } from "../utils/mailServices.js";
 import Company from "../models/company.js";
+import CompanyConfig from "../models/companyConfig.js";
 
 /**
  * Helper to safely extract and validate authorization context
@@ -101,18 +102,36 @@ export const syncCustomers = async (req, res) => {
         let singlesSold = 0;
 
         if (isPackSale) {
-          unitPrice = Number(
-            dbProduct.packSellingPrice ||
-              dbProduct.unitPrice * (dbProduct.unitsPerPack || 1)
-          );
+          // Check if bulk pack discount qualifies
+          const hasValidDiscountThreshold =
+            dbProduct.discountCount !== null &&
+            dbProduct.discountCount !== undefined &&
+            dbProduct.discountCount > 0;
+
+          const qualifiesForBulkDiscount =
+            hasValidDiscountThreshold &&
+            qty >= dbProduct.discountCount &&
+            Number(dbProduct.discountPackSellingPrice) > 0;
+
+          if (qualifiesForBulkDiscount) {
+            unitPrice = Number(dbProduct.discountPackSellingPrice);
+            itemSummaries.push(
+              `${qty}x ${dbProduct.name} (Pack - Bulk Discount)`,
+            );
+          } else {
+            unitPrice = Number(
+              dbProduct.packSellingPrice ||
+                dbProduct.unitPrice * (dbProduct.unitsPerPack || 1),
+            );
+            itemSummaries.push(`${qty}x ${dbProduct.name} (Pack)`);
+          }
+
           unitCost = Number(
             dbProduct.costPricePerPack ||
-              dbProduct.costPrice * (dbProduct.unitsPerPack || 1)
+              dbProduct.costPrice * (dbProduct.unitsPerPack || 1),
           );
           unitsToDeduct = qty * (dbProduct.unitsPerPack || 1);
           packsSold = qty;
-
-          itemSummaries.push(`${qty}x ${dbProduct.name} (Pack)`);
         } else {
           unitPrice = Number(dbProduct.unitPrice ?? item.unitPrice ?? 0);
           unitCost = Number(dbProduct.costPrice ?? item.unitCost ?? 0);
@@ -125,15 +144,15 @@ export const syncCustomers = async (req, res) => {
         const itemSubtotal = unitPrice * qty;
         calculatedTotalAmount += itemSubtotal;
 
-        // 💎 FIXED: Maps strictly to your actual SaleItemSchema keys
+        // Maps strictly to SaleItemSchema keys (profit = (unitPrice - unitCost) * qty)
         saleItems.push({
           product: dbProduct._id,
           name: dbProduct.name || item.name,
           qty: qty,
           packsSold: packsSold,
           singlesSold: singlesSold,
-          unitPrice: unitPrice, // Storing correct computed transactional price
-          unitCost: unitCost,   // Storing correct computed transactional cost
+          unitPrice: unitPrice,
+          unitCost: unitCost,
         });
 
         customerItems.push({
@@ -247,8 +266,6 @@ export const syncCustomers = async (req, res) => {
     });
   }
 };
-
-
 
 /**
  * 2. GET /api/sales
@@ -819,22 +836,32 @@ const calculateProductMetrics = async (companyId, dateQuery) => {
     // STAGE 3: Group records by Product ID to combine matching sold items
     {
       $group: {
-        _id: "$items.product", 
-        name: { $first: "$items.name" }, 
-        category: { $first: { $ifNull: ["$items.category", "Any"] } }, 
-        
+        _id: "$items.product",
+        name: { $first: "$items.name" },
+        category: { $first: { $ifNull: ["$items.category", "Any"] } },
+
         // Sum up metrics based on our actual stored database fields
         packsSold: { $sum: { $ifNull: ["$items.packsSold", 0] } },
         singlesSold: { $sum: { $ifNull: ["$items.singlesSold", 0] } },
-        
+
         // Dynamic Revenue: Added up natively across all matched row items
         totalRevenue: {
-          $sum: { $multiply: [{ $ifNull: ["$items.unitPrice", 0] }, { $ifNull: ["$items.qty", 0] }] }
+          $sum: {
+            $multiply: [
+              { $ifNull: ["$items.unitPrice", 0] },
+              { $ifNull: ["$items.qty", 0] },
+            ],
+          },
         },
 
         // Dynamic Cost: Added up natively across all matched row items
         totalCost: {
-          $sum: { $multiply: [{ $ifNull: ["$items.unitCost", 0] }, { $ifNull: ["$items.qty", 0] }] }
+          $sum: {
+            $multiply: [
+              { $ifNull: ["$items.unitCost", 0] },
+              { $ifNull: ["$items.qty", 0] },
+            ],
+          },
         },
       },
     },
@@ -854,8 +881,6 @@ const calculateProductMetrics = async (companyId, dateQuery) => {
     },
   ]);
 };
-
-
 
 // =========================================================================
 // 🛠️ HELPER 3: CALCULATE OPERATIONAL OVERHEAD EXPENSES
@@ -1045,11 +1070,26 @@ export const sendInvoiceReceiptEmail = async (req, res) => {
       });
     }
 
-    // 2. ✨ NEW: Fetch the actual company details dynamically from your database
-    const currentCompany = await Company.findById(companyId);
-    const storeName = currentCompany?.name || "Our Store";
+    // 2. Fetch company details & business configuration (taxRate & receiptMessage)
+    const [currentCompany, config] = await Promise.all([
+      Company.findById(companyId),
+      CompanyConfig.findOne({ company: companyId }),
+    ]);
 
-    // 3. Format individual product line markup summaries
+    const storeName = currentCompany?.name || "Our Store";
+    const taxRate = Number(config?.taxRate) || 0;
+    const receiptMessage =
+      config?.receiptMessage ||
+      "If you have any issues concerning this statement layout transaction, please reach out to customer care support.";
+
+    // 3. Calculate Subtotal, Tax, Grand Total, and Balance Due
+    const subtotal = Number(saleRecord.totalAmount) || 0;
+    const taxAmount = (subtotal * taxRate) / 100;
+    const grandTotal = subtotal + taxAmount;
+    const amountPaid = Number(saleRecord.amountPaid) || 0;
+    const amountOwe = grandTotal > amountPaid ? grandTotal - amountPaid : 0;
+
+    // 4. Format individual product line markup summaries
     const itemizedTextList = (saleRecord.items || [])
       .map(
         (item) =>
@@ -1057,18 +1097,22 @@ export const sendInvoiceReceiptEmail = async (req, res) => {
       )
       .join(", ");
 
-    // 4. Fire the email request payload out, passing down the dynamic 'companyName'
+    // 5. Fire the email request payload out, passing tax breakdown & dynamic company info
     try {
       await sendUniversalMail("customer_receipt_Mail", {
         recipientEmail: customerProfile.email.toLowerCase().trim(),
         recipientName: customerProfile.fullName,
-        companyName: storeName, // ✨ Passed dynamic name here
+        companyName: storeName,
         invoiceNumber: saleRecord._id.toString(),
         itemsSummary: itemizedTextList,
-        totalAmount: `GH₵${(saleRecord.totalAmount || 0).toFixed(2)}`,
-        amountPaid: `GH₵${(saleRecord.amountPaid || 0).toFixed(2)}`,
-        amountOwe: `GH₵${(saleRecord.amountOwe || 0).toFixed(2)}`,
+        subtotal: `GH₵${subtotal.toFixed(2)}`,
+        taxRate: taxRate,
+        taxAmount: `GH₵${taxAmount.toFixed(2)}`,
+        totalAmount: `GH₵${grandTotal.toFixed(2)}`,
+        amountPaid: `GH₵${amountPaid.toFixed(2)}`,
+        amountOwe: `GH₵${amountOwe.toFixed(2)}`,
         paymentMethod: saleRecord.paymentMethod,
+        receiptMessage: receiptMessage,
         subject: `Your Purchase Receipt from ${storeName} - Invoice #${saleRecord._id.toString().slice(-6).toUpperCase()}`,
       });
 
