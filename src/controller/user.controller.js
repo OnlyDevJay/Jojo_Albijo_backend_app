@@ -16,6 +16,9 @@ import { checkPasswordAuth, harsh } from "../utils/hasher.js";
 // @route   POST /api/auth/register
 export const registerUser = async (req, res) => {
   try {
+    return res.status(401).json({
+      message: "Elikem Ganyo has closed registration.",
+    });
     const { name, email, password, role, companyName, address } = req.body;
 
     // 1. Validate required fields
