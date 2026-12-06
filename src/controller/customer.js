@@ -64,10 +64,15 @@ export const syncCustomers = async (req, res) => {
       });
     });
 
-    const dbProducts = await Product.find({
-      _id: { $in: productIds },
-      companyId,
-    });
+    const [dbProducts, config] = await Promise.all([
+      Product.find({
+        _id: { $in: productIds },
+        companyId,
+      }),
+      CompanyConfig.findOne({ company: companyId }),
+    ]);
+
+    const taxRate = Number(config?.taxRate) || 0;
     const productMap = new Map(dbProducts.map((p) => [p._id.toString(), p]));
 
     const stockUpdates = [];
@@ -78,7 +83,7 @@ export const syncCustomers = async (req, res) => {
         throw new Error(`Missing required contact info for customer entry.`);
       }
 
-      let calculatedTotalAmount = 0;
+      let calculatedSubtotal = 0;
       const saleItems = [];
       const customerItems = [];
       const itemSummaries = [];
@@ -102,7 +107,6 @@ export const syncCustomers = async (req, res) => {
         let singlesSold = 0;
 
         if (isPackSale) {
-          // Check if bulk pack discount qualifies
           const hasValidDiscountThreshold =
             dbProduct.discountCount !== null &&
             dbProduct.discountCount !== undefined &&
@@ -142,9 +146,8 @@ export const syncCustomers = async (req, res) => {
         }
 
         const itemSubtotal = unitPrice * qty;
-        calculatedTotalAmount += itemSubtotal;
+        calculatedSubtotal += itemSubtotal;
 
-        // Maps strictly to SaleItemSchema keys (profit = (unitPrice - unitCost) * qty)
         saleItems.push({
           product: dbProduct._id,
           name: dbProduct.name || item.name,
@@ -170,11 +173,17 @@ export const syncCustomers = async (req, res) => {
         });
       }
 
+      // Compute Tax & Tax-Inclusive Grand Total
+      const taxAmount = Number(
+        ((calculatedSubtotal * taxRate) / 100).toFixed(2),
+      );
+      const calculatedTotalAmount = Number(
+        (calculatedSubtotal + taxAmount).toFixed(2),
+      );
+
       const amountPaidToday = parseFloat(c.amountSpent ?? c.amountPaid ?? 0);
-      const amountOwe =
-        calculatedTotalAmount > amountPaidToday
-          ? calculatedTotalAmount - amountPaidToday
-          : 0;
+      const rawBalance = calculatedTotalAmount - amountPaidToday;
+      const amountOwe = rawBalance > 0.009 ? Number(rawBalance.toFixed(2)) : 0;
 
       let paymentStatus = "Paid";
       if (amountOwe > 0 && amountPaidToday > 0) {
@@ -292,19 +301,12 @@ export const getSalesLedger = async (req, res) => {
     const skip = (page - 1) * limit;
     const query = { companyId };
 
-    // 1. Debt Status Filter
-    if (debtStatus === "OWING") {
-      query.amountOwe = { $gt: 0 };
-    } else if (debtStatus === "PAID") {
-      query.amountOwe = { $lte: 0 };
-    }
-
-    // 2. Payment Method Filter
+    // 1. Payment Method Filter
     if (paymentMethod !== "ALL") {
       query.paymentMethod = paymentMethod;
     }
 
-    // 3. Date Range Filter
+    // 2. Date Range Filter
     if (startDate || endDate) {
       query.createdAt = {};
       if (startDate) {
@@ -317,7 +319,7 @@ export const getSalesLedger = async (req, res) => {
       }
     }
 
-    // 4. Search Filter
+    // 3. Search Filter
     if (search) {
       const matchingCustomers = await Customer.find({
         companyId,
@@ -331,23 +333,15 @@ export const getSalesLedger = async (req, res) => {
       query.customer = { $in: customerIds };
     }
 
-    // Prepare aggregation match query with ObjectId companyId
-    const aggregateQuery = { ...query, companyId: companyObjId };
-
-    // 5. Execute DB Queries in Parallel
-    const [sales, totalItems, aggregateMetrics] = await Promise.all([
+    // 4. Fetch Sales, Config, and Company in Parallel
+    const [rawSales, aggregateMetrics, config, company] = await Promise.all([
       Sale.find(query)
-        // ✨ REVISED: Added 'email' to the populated customer fields layout
         .populate("customer", "fullName phone customerType email address")
         .populate("items.product", "name price category")
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit),
-
-      Sale.countDocuments(query),
+        .sort({ createdAt: -1 }),
 
       Sale.aggregate([
-        { $match: aggregateQuery },
+        { $match: { ...query, companyId: companyObjId } },
         {
           $group: {
             _id: null,
@@ -357,7 +351,58 @@ export const getSalesLedger = async (req, res) => {
           },
         },
       ]),
+
+      CompanyConfig.findOne({ company: companyId }),
+      Company.findById(companyId),
     ]);
+
+    const taxRate = Number(config?.taxRate) || 0;
+    const receiptMeta = {
+      storeName: company?.name || "Our Store",
+      taxRate,
+      currency: config?.currency || "GHS (₵)",
+      receiptMessage: config?.receiptMessage || "Thank you for buying from us",
+    };
+
+    // 5. Compute tax-inclusive totals & true owing status per sale
+    const enrichedSales = rawSales.map((doc) => {
+      const tx = doc.toObject();
+      const subtotal = Number(tx.totalAmount) || 0;
+      const taxAmount = (subtotal * taxRate) / 100;
+      const grandTotal = subtotal + taxAmount;
+      const amountPaid = Number(tx.amountPaid) || 0;
+
+      const rawBalance =
+        grandTotal - amountPaid > 0.009 ? grandTotal - amountPaid : 0;
+      const isOwing = tx.paymentStatus !== "Paid" && rawBalance > 0;
+      const effectiveAmountOwe = isOwing ? Number(rawBalance.toFixed(2)) : 0;
+      const effectiveStatus = isOwing
+        ? amountPaid > 0
+          ? "Partially Paid"
+          : "Unpaid"
+        : "Paid";
+
+      return {
+        ...tx,
+        subtotal,
+        taxRate,
+        taxAmount,
+        grandTotal,
+        isOwing,
+        effectiveAmountOwe,
+        effectiveStatus,
+      };
+    });
+
+    // 6. Apply debtStatus filter against tax-aware owing status
+    const filteredSales = enrichedSales.filter((tx) => {
+      if (debtStatus === "OWING") return tx.isOwing;
+      if (debtStatus === "PAID") return !tx.isOwing;
+      return true;
+    });
+
+    const totalItems = filteredSales.length;
+    const paginatedSales = filteredSales.slice(skip, skip + limit);
 
     const metrics = aggregateMetrics[0] || {
       totalRevenue: 0,
@@ -367,10 +412,11 @@ export const getSalesLedger = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      data: sales,
+      data: paginatedSales,
+      receiptMeta,
       pagination: {
         totalItems,
-        totalPages: Math.ceil(totalItems / limit),
+        totalPages: Math.max(1, Math.ceil(totalItems / limit)),
         currentPage: page,
         limit,
       },
@@ -1082,12 +1128,15 @@ export const sendInvoiceReceiptEmail = async (req, res) => {
       config?.receiptMessage ||
       "If you have any issues concerning this statement layout transaction, please reach out to customer care support.";
 
-    // 3. Calculate Subtotal, Tax, Grand Total, and Balance Due
+    // 3. Calculate Subtotal, Tax, Grand Total, and actual Owing balance
     const subtotal = Number(saleRecord.totalAmount) || 0;
     const taxAmount = (subtotal * taxRate) / 100;
     const grandTotal = subtotal + taxAmount;
     const amountPaid = Number(saleRecord.amountPaid) || 0;
-    const amountOwe = grandTotal > amountPaid ? grandTotal - amountPaid : 0;
+
+    const rawBalance = grandTotal > amountPaid ? grandTotal - amountPaid : 0;
+    const isOwing = saleRecord.paymentStatus !== "Paid" && rawBalance > 0;
+    const amountOwe = isOwing ? rawBalance : 0;
 
     // 4. Format individual product line markup summaries
     const itemizedTextList = (saleRecord.items || [])
@@ -1111,6 +1160,7 @@ export const sendInvoiceReceiptEmail = async (req, res) => {
         totalAmount: `GH₵${grandTotal.toFixed(2)}`,
         amountPaid: `GH₵${amountPaid.toFixed(2)}`,
         amountOwe: `GH₵${amountOwe.toFixed(2)}`,
+        isOwing,
         paymentMethod: saleRecord.paymentMethod,
         receiptMessage: receiptMessage,
         subject: `Your Purchase Receipt from ${storeName} - Invoice #${saleRecord._id.toString().slice(-6).toUpperCase()}`,

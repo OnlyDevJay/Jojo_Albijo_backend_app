@@ -57,17 +57,24 @@ export const customerReceiptTemplate = (
               <span style="font-weight: 500; color: #0f172a;">${details.taxAmount || "GH₵0.00"}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: #0f172a; border-top: 1px solid #e2e8f0; padding-top: 6px;">
-              <span style="font-weight: 600;">Total Bill:</span>
+              <span style="font-weight: 600;">Total Amount (with Tax):</span>
               <span style="font-weight: 700; color: #0f172a;">${details.totalAmount}</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 6px; color: #16a34a;">
               <span>Amount Paid:</span>
               <span style="font-weight: 600;">${details.amountPaid}</span>
             </div>
-            <div style="display: flex; justify-content: space-between; font-size: 1.05rem; font-weight: 700; color: ${details.amountOwe.includes("0.00") ? "#0f172a" : "#dc2626"}; border-top: 1px dashed #cbd5e1; padding-top: 8px; margin-top: 8px;">
-              <span>Balance Due (Debt):</span>
-              <span>${details.amountOwe}</span>
-            </div>
+            ${
+              details.isOwing
+                ? `<div style="display: flex; justify-content: space-between; font-size: 1.05rem; font-weight: 700; color: #dc2626; border-top: 1px dashed #cbd5e1; padding-top: 8px; margin-top: 8px;">
+                    <span>Owing:</span>
+                    <span>${details.amountOwe}</span>
+                  </div>`
+                : `<div style="display: flex; justify-content: space-between; font-size: 0.95rem; font-weight: 600; color: #16a34a; border-top: 1px dashed #cbd5e1; padding-top: 8px; margin-top: 8px;">
+                    <span>Payment Status:</span>
+                    <span>Paid in Full</span>
+                  </div>`
+            }
           </div>
         </div>
 

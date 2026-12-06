@@ -3,6 +3,7 @@ import { Product } from "../models/product.js";
 import { Expense } from "../models/Expense.js";
 import Sale from "../models/sale.js";
 import { logAudit } from "../utils/audit.js";
+import CompanyConfig from "../models/companyConfig.js";
 
 /**
  * Helper to safely extract and validate authorization context
@@ -138,7 +139,12 @@ export const getProducts = async (req, res) => {
     }
     const { companyId } = auth;
 
-    const products = await Product.find({ companyId }).sort({ createdAt: -1 });
+    const [products, config] = await Promise.all([
+      Product.find({ companyId }).sort({ createdAt: -1 }),
+      CompanyConfig.findOne({ company: companyId }),
+    ]);
+
+    const taxRate = Number(config?.taxRate);
 
     const formattedProducts = products.map((product) => {
       const unitPrice = product.unitPrice || 0;
@@ -164,7 +170,11 @@ export const getProducts = async (req, res) => {
       };
     });
 
-    return res.status(200).json({ success: true, products: formattedProducts });
+    return res.status(200).json({
+      success: true,
+      taxRate,
+      products: formattedProducts,
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
